@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ur-Latn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pagal Rickshaw</title>
+<meta name="claude:search" content="A crazy HTML5 arcade driving game in Roman Urdu. Steer an auto rickshaw down a neon road, dodge buffaloes and trucks, blast them with the horn, jump ramps and drink chai for giant turbo mode. Touch and keyboard.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bangers&display=swap">
+<style>
+/* layout: full-screen road, HUD on top, horn button bottom right */
+:root{--sky:#1b0b3a;--ink:#fff7e0;--hot:#ff2e88;--gold:#ffd23f;--lime:#4dffb4;color-scheme:dark}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--sky);color:var(--ink);font-family:Bangers,Impact,system-ui,sans-serif;letter-spacing:.04em;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+[hidden]{display:none!important}
+#wrap{position:relative;height:100%}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#hud{position:absolute;top:8px;left:max(16px,env(safe-area-inset-left,0px));right:max(16px,env(safe-area-inset-right,0px));display:flex;justify-content:space-between;align-items:center;font-size:24px;pointer-events:none;text-shadow:2px 2px 0 #000;font-variant-numeric:tabular-nums}
+#mute{white-space:nowrap;pointer-events:auto;font:inherit;font-size:16px;background:rgba(0,0,0,.4);color:var(--ink);border:0;border-radius:8px;padding:4px 10px}
+#horn{position:absolute;right:max(16px,env(safe-area-inset-right,0px));bottom:20px;width:84px;height:84px;border-radius:50%;border:4px solid #fff;font:22px Bangers,Impact,sans-serif;color:#1b0b3a;touch-action:none;cursor:pointer;background:var(--gold)}
+#panel{position:absolute;inset:0;display:flex;background:rgba(20,5,45,.75);overflow:auto;box-sizing:border-box;padding-block:16px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+.box{max-width:340px;margin:auto;text-align:center}
+h1{font-weight:400;font-size:58px;line-height:1;margin:0 0 10px;color:var(--gold);text-shadow:4px 4px 0 var(--hot);transform:rotate(-3deg)}
+p{font:600 16px/1.4 system-ui,sans-serif;letter-spacing:0;margin:8px 0}
+#play{font:30px Bangers,Impact,sans-serif;background:var(--hot);color:#fff;border:0;border-radius:14px;padding:8px 40px;margin-top:12px;box-shadow:0 6px 0 #8a0f48;cursor:pointer}
+button:focus-visible{outline:3px solid var(--lime);outline-offset:2px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" aria-label="Pagal Rickshaw game"></canvas>
+  <div id="hud"><span id="score">0</span><span id="combo"></span><span id="lives"></span><button id="mute">Awaaz On</button></div>
+  <button id="horn" hidden>PEEP!</button>
+  <div id="panel"><div class="box">
+    <h1 id="title">Pagal Rickshaw</h1>
+    <p id="msg">Ungli daayen baayen ghaseeto (ya arrow keys). Gaariyon aur bhainson se bacho.</p>
+    <p id="rules">📢 <b>PEEP</b> dabao aur samne wale sab hawa mein! (Space)<br>☕ 3 chai piyo aur <b>DEV RICKSHAW</b> ban jao.<br>🟨 Ramp par chadho aur uro. 🪙 Sikke looto.</p>
+    <p id="best"></p>
+    <button id="play">CHALAO!</button>
+  </div></div>
+</div>
+<script>
+const cv=document.getElementById('c'),x=cv.getContext('2d'),$=id=>document.getElementById(id);
+const ICON={car:'🚗',truck:'🚚',bus:'🚌',buffalo:'🐃',goat:'🐐',coin:'🪙',chai:'☕'};
+let W,H,hz,py,rh,objs=[],fly=[],texts=[],bits=[],state='menu',keys={},ac,muted=false,best=0,last=0,beat=0,beatT=0;
+let px=0,tx=0,speed,dist,score,lives,horn,chai,turbo,air,safe,shake,spawnT,combo,comboT,curve=0;
+try{best=+localStorage.getItem('rickshawBest')||0}catch(e){}
+const rnd=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.random()*a.length|0];
+function resize(){
+  const d=window.devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;x.setTransform(d,0,0,d,0,0);
+  hz=H*.3;py=H-Math.max(H<500?70:125,H*.17);rh=Math.min(W*.44,H*.42);
+}
+function tone(f,len,type,vol,end){
+  if(muted||!ac)return;
+  const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime;
+  o.type=type;o.frequency.setValueAtTime(f,t);if(end)o.frequency.exponentialRampToValueAtTime(end,t+len);
+  g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+len);
+  o.connect(g).connect(ac.destination);o.start();o.stop(t+len);
+}
+function reset(){px=tx=0;speed=30;dist=score=chai=turbo=air=shake=combo=comboT=0;lives=3;horn=1;safe=1;spawnT=.6;objs=[];fly=[];texts=[];bits=[]}
+function start(){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();ac.resume()}catch(e){}
+  reset();state='play';$('panel').hidden=true;$('horn').hidden=false;
+}
+function end(){
+  state='over';$('horn').hidden=true;
+  const s=Math.floor(score),rec=s>best;
+  if(rec){best=s;try{localStorage.setItem('rickshawBest',s)}catch(e){}}
+  $('title').textContent=rec?'Naya Record!':'Dhadaam!';
+  $('msg').textContent='Score: '+s;
+  $('rules').textContent=pick(['Rickshaw ka kachoomar nikal gaya.','Bhains ne badla le liya.','Ustad, license kahan se liya?']);
+  $('best').textContent='Behtareen: '+best;$('play').textContent='PHIR CHALAO!';
+  const p=$('panel');p.style.pointerEvents='none';p.hidden=false;setTimeout(()=>p.style.pointerEvents='',700);
+}
+function say(t,c,size){texts.push({t,c,s:size||34,life:1.1,y:H*.45})}
+function add(n){combo++;comboT=2.5;score+=n*Math.min(combo,10)}
+function project(ox,z){
+  const p=9/(9+Math.max(z,-5));
+  return{p,x:W/2+(ox-px*.35)*rh*p+curve*(1-p)*(1-p)*W*.35,y:hz+(py-hz)*p};
+}
+function launch(o){
+  const s=project(o.x,o.z),dir=o.x>=px?1:-1;
+  fly.push({i:ICON[o.k],x:s.x,y:s.y-30*s.p,s:Math.max(28,110*s.p),vx:dir*rnd(120,420),vy:rnd(-700,-350),r:0,vr:rnd(-12,12)});
+  for(let i=0;i<10;i++)bits.push({x:s.x,y:s.y,vx:rnd(-250,250),vy:rnd(-350,50),life:.6,c:pick(['#ffd23f','#ff2e88','#4dffb4','#fff'])});
+}
+function honk(){
+  if(state!=='play'||horn<1)return;
+  horn=0;shake=.35;tone(440,.35,'square',.15);tone(554,.35,'square',.15);say('PEEEEEP!','#ffd23f',52);
+  objs=objs.filter(o=>{
+    if(o.z<45&&!['coin','chai','ramp'].includes(o.k)){launch(o);add(20);return false}
+    return true;
+  });
+}
+function spawn(){
+  const lanes=[-.66,0,.66].sort(()=>Math.random()-.5),r=Math.random();
+  const kind=()=>pick(['car','car','truck','bus','buffalo','goat']);
+  if(r<.2){for(let i=0;i<5;i++)objs.push({k:'coin',x:lanes[0],z:90+i*5})}
+  else if(r<.3)objs.push({k:'chai',x:lanes[0],z:90});
+  else if(r<.38)objs.push({k:'ramp',x:lanes[0],z:90});
+  else{
+    const k=kind();objs.push({k,x:lanes[0],z:90,v:k==='buffalo'||k==='goat'?pick([-.3,.3]):0});
+    if(Math.random()<Math.min(.65,dist/2500))objs.push({k:kind(),x:lanes[1],z:90,v:0});
+  }
+}
+function hit(o){
+  if(o.k==='coin'){add(10);tone(900,.12,'square',.08,1600);return true}
+  if(air>0)return false;
+  if(o.k==='ramp'){air=1.5;add(100);say('UDAAAN!','#4dffb4',48);tone(200,.8,'sawtooth',.12,900);return false}
+  if(o.k==='chai'){
+    chai++;horn=1;tone(500,.2,'triangle',.2,1000);
+    if(chai>=3){chai=0;turbo=7;say('DEV RICKSHAW!!!','#ff2e88',50)}else say('Chai '+chai+'/3','#fff7e0');
+    return true;
+  }
+  if(turbo>0){launch(o);add(50);shake=.2;tone(90,.2,'sawtooth',.2,40);say(pick(['OYE HOYE!','DHISHOOM!','HATT JAO!','WAH USTAD!']),'#ffd23f');return true}
+  if(safe>0)return false;
+  lives--;safe=1.6;shake=.6;combo=0;launch(o);tone(160,.5,'sawtooth',.25,35);say('THAH!','#ff2e88',60);
+  if(lives<=0)end();
+  return true;
+}
+function update(dt){
+  if(keys.ArrowLeft||keys.a)tx-=2.6*dt;
+  if(keys.ArrowRight||keys.d)tx+=2.6*dt;
+  tx=Math.max(-1,Math.min(1,tx));px+=(tx-px)*Math.min(1,12*dt);
+  const base=Math.min(68,30+dist/90),v=turbo>0?base*1.8:base;speed=v;
+  dist+=v*dt;score+=v*dt*.3;curve=Math.sin(dist/140);
+  horn=Math.min(1,horn+dt/6);turbo-=dt;safe-=dt;air-=dt;comboT-=dt;if(comboT<=0)combo=0;
+  if(turbo>0)safe=Math.max(safe,1);
+  spawnT-=dt*v/30;if(spawnT<=0){spawn();spawnT=rnd(.6,1.05)}
+  objs=objs.filter(o=>{
+    const oz=o.z;o.z-=v*dt;
+    if(o.v){o.x+=o.v*dt;if(Math.abs(o.x)>.8)o.v*=-1}
+    if(!o.done&&oz>-1&&o.z<=1.8&&Math.abs(o.x-px)<(turbo>0?.45:.27)){o.done=true;if(hit(o))return false}
+    return o.z>-4&&state==='play';
+  });
+  beatT-=dt;
+  if(beatT<=0){beatT=turbo>0?.13:.2;beat++;
+    if(beat%4===0)tone(130,.14,'sine',.25,40);
+    tone([220,262,330,294,392,330,262,196][beat%8]*(turbo>0?2:1),.09,'square',.035);}
+}
+function emoji(i,px_,y,s){x.font=s+'px system-ui';x.textAlign='center';x.textBaseline='bottom';x.fillStyle='#fff';x.fillText(i,px_,y)}
+function poly(c,pts){x.fillStyle=c;x.beginPath();pts.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));x.fill()}
+function road(){
+  const g=x.createLinearGradient(0,0,0,hz);g.addColorStop(0,'#1b0b3a');g.addColorStop(1,turbo>0?'#ff2e88':'#ff7a45');
+  x.fillStyle=g;x.fillRect(-20,-20,W+40,hz+22);
+  x.fillStyle='#ffd23f';x.beginPath();x.arc(W*.5-curve*40,hz,H*.09,Math.PI,0);x.fill();
+  x.fillStyle='#35145c';for(let i=0;i<14;i++){const bw=W/12,h=20+(i*53%60);x.fillRect(i*bw-curve*20-10,hz-h,bw-4,h)}
+  x.fillStyle='#14532d';x.fillRect(-20,hz,W+40,H-hz+20);
+  const off=(dist||0)%12;
+  for(let i=18;i>=-1;i--){
+    const z0=i*6-off,z1=z0+6,a=project(-1,z0),b=project(1,z0),c=project(1,z1),d=project(-1,z1),odd=(i+Math.floor((dist||0)/12)*2)%2===0;
+    poly(odd?'#3b3550':'#35304a',[[a.x,a.y],[b.x,b.y],[c.x,c.y],[d.x,d.y]]);
+    for(const [e,f,s] of [[a,d,-1],[b,c,1]])poly(odd?'#ff2e88':'#fff7e0',[[e.x,e.y],[e.x+s*24*e.p,e.y],[f.x+s*24*f.p,f.y],[f.x,f.y]]);
+    if(odd)for(const l of [-.33,.33]){const m=project(l,z0),n=project(l,z1);poly('#ffd23f',[[m.x-4*m.p,m.y],[m.x+4*m.p,m.y],[n.x+4*n.p,n.y],[n.x-4*n.p,n.y]])}
+  }
+}
+function rickshaw(){
+  const jump=air>0?Math.sin((1.5-air)/1.5*Math.PI)*H*.22:0,s=(turbo>0?1.45:1)*Math.max(.6,Math.min(1.35,W/420,H/620)),cx=W/2+px*.65*rh;
+  x.fillStyle='rgba(0,0,0,.4)';x.beginPath();x.ellipse(cx,py+4,42*s,10*s,0,0,7);x.fill();
+  if(safe>0&&turbo<=0&&Math.floor(safe*12)%2)return;
+  x.save();x.translate(cx,py-jump);x.scale(s,s);x.rotate((tx-px)*.5+(air>0?Math.sin(air*9)*.25:0));
+  if(turbo>0)for(const q of [-22,22])poly(pick(['#ffd23f','#ff7a45','#4dffb4']),[[q-9,0],[q+9,0],[q,rnd(30,65)]]);
+  x.fillStyle='#111';x.fillRect(-42,-24,14,28);x.fillRect(28,-24,14,28);
+  x.fillStyle=turbo>0?'#ff2e88':'#19a974';x.beginPath();x.moveTo(-36,-6);x.lineTo(36,-6);x.lineTo(33,-52);x.lineTo(-33,-52);x.fill();
+  x.fillStyle='#ffd23f';x.beginPath();x.moveTo(-34,-50);x.quadraticCurveTo(-34,-100,0,-100);x.quadraticCurveTo(34,-100,34,-50);x.fill();
+  x.fillStyle='#1b0b3a';x.fillRect(-22,-82,44,22);
+  x.fillStyle='#ff3b30';x.fillRect(-31,-30,10,8);x.fillRect(21,-30,10,8);
+  x.fillStyle='#fff';x.fillRect(-20,-22,40,12);x.fillStyle='#111';x.font='11px system-ui';x.textAlign='center';x.textBaseline='middle';x.fillText('HORN PLEASE',0,-16,38);
+  x.restore();
+}
+function draw(dt){
+  x.save();if(shake>0){shake-=dt;x.translate(rnd(-12,12)*shake*2,rnd(-12,12)*shake*2)}
+  road();
+  for(const o of [...objs].sort((a,b)=>b.z-a.z)){
+    const s=project(o.x,o.z);
+    if(o.k==='ramp')poly('#ffd23f',[[s.x-55*s.p,s.y],[s.x+55*s.p,s.y],[s.x+38*s.p,s.y-45*s.p],[s.x-38*s.p,s.y-45*s.p]]);
+    else emoji(ICON[o.k],s.x,s.y,(o.k==='truck'||o.k==='bus'?105:o.k==='coin'?50:80)*s.p*Math.min(1.3,W/380,H/520));
+  }
+  rickshaw();
+  for(const f of fly){f.vy+=900*dt;f.x+=f.vx*dt;f.y+=f.vy*dt;f.r+=f.vr*dt;x.save();x.translate(f.x,f.y);x.rotate(f.r);emoji(f.i,0,f.s/2,f.s);x.restore()}
+  fly=fly.filter(f=>f.y<H+120);
+  for(const b of bits){b.life-=dt;b.x+=b.vx*dt;b.y+=b.vy*dt;x.fillStyle=b.c;x.fillRect(b.x,b.y,6,6)}
+  bits=bits.filter(b=>b.life>0);
+  if(turbo>0){x.strokeStyle='rgba(255,255,255,.5)';x.lineWidth=2;for(let i=0;i<14;i++){const a=rnd(0,7),r=rnd(W*.4,W*.8);x.beginPath();x.moveTo(W/2+Math.cos(a)*r,H/2+Math.sin(a)*r);x.lineTo(W/2+Math.cos(a)*(r+70),H/2+Math.sin(a)*(r+70));x.stroke()}}
+  x.textAlign='center';x.textBaseline='middle';
+  texts.forEach((t,i)=>{t.life-=dt;t.y-=40*dt;x.globalAlpha=Math.max(0,Math.min(1,t.life*2));x.font=t.s+'px Bangers,Impact,sans-serif';x.lineWidth=6;x.strokeStyle='#1b0b3a';const yy=t.y+(i%3)*30;x.strokeText(t.t,W/2,yy,W-24);x.fillStyle=t.c;x.fillText(t.t,W/2,yy,W-24)});
+  x.globalAlpha=1;texts=texts.filter(t=>t.life>0);
+  x.restore();
+  if(state==='play'){
+    $('score').textContent=Math.floor(score);$('combo').textContent=combo>1?'x'+Math.min(combo,10):'';
+    $('lives').textContent='❤️'.repeat(Math.max(0,lives))+' '+'☕'.repeat(chai);
+    $('horn').style.background=horn>=1?'#ffd23f':'conic-gradient(#ffd23f '+horn*360+'deg,#666 0)';
+  }
+}
+function frame(now){const dt=Math.min(.05,(now-last)/1000||0);last=now;if(state==='play')update(dt);draw(dt);requestAnimationFrame(frame)}
+let drag=null;
+cv.addEventListener('pointerdown',e=>{drag={id:e.pointerId,x:e.clientX,t:tx};try{cv.setPointerCapture(e.pointerId)}catch(_){}});
+cv.addEventListener('pointermove',e=>{if(drag&&e.pointerId===drag.id)tx=Math.max(-1,Math.min(1,drag.t+(e.clientX-drag.x)/(W*.28)))});
+for(const n of ['pointerup','pointercancel'])cv.addEventListener(n,e=>{if(drag&&e.pointerId===drag.id)drag=null});
+$('horn').addEventListener('pointerdown',e=>{e.preventDefault();honk()});
+addEventListener('keydown',e=>{keys[e.key]=true;if(e.code==='Space'){e.preventDefault();honk()}});
+addEventListener('keyup',e=>keys[e.key]=false);
+addEventListener('blur',()=>keys={});
+$('play').onclick=()=>{$('play').blur();start()};
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Awaaz Off':'Awaaz On';$('mute').blur()};
+addEventListener('resize',resize);
+reset();resize();if(best)$('best').textContent='Behtareen: '+best;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
